@@ -1,0 +1,9 @@
+# Tender Addendum Tracker
+
+This Worker compare tender snapshots and notice rows. Its paid endpoint uses x402 V2 at `/v1/compare` or `/v1/reconcile`, priced at 0.04 USDC on Base. `/payments` lists ETH/EVM, Bitcoin, Interac e-Transfer, and PayPal payment arrangements. Manual transfers require an agreed chain, asset, and amount before payment and are not automatically verified or credited to API requests.
+
+Stripe checkout is not configured. Connect the SaladFinder Stripe account and add an appropriate secret before offering Stripe checkout.
+
+## Local development
+
+Run `npm ci`, `npm test`, and `npm run build`. Configure the Worker vars and secrets before deploying with Wrangler. The source was reconstructed from the deployed Worker source map before this maintenance change because no matching local checkout or GitHub repository existed.
