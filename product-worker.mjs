@@ -10,6 +10,7 @@ import { z } from 'zod';
 import { comparisonOutputs } from './mcp-output-schemas.mjs';
 import { registerSearchDiscovery } from './search-discovery.mjs';
 import { buildPaymentPage } from './payment-page.mjs';
+import { createStripeCheckoutSession, retrieveStripePaidReport, stripePrice } from './stripe-payment.mjs';
 
 const network = 'eip155:8453';
 const baseUsdc = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913';
@@ -54,6 +55,8 @@ export function createProductWorker({ operationId, name, path, description, pric
     allowHeaders: ['Content-Type', 'Payment-Signature'],
     exposeHeaders: ['Payment-Required', 'Payment-Response'],
   }));
+  app.use('/v1/stripe-checkout', cors({ allowMethods: ['POST'], allowHeaders: ['Content-Type'], maxAge: 600 }));
+  app.use('/v1/stripe-result', cors({ allowMethods: ['POST'], allowHeaders: ['Content-Type'], maxAge: 600 }));
   const discoveryCors = cors({ allowMethods: ['GET'] });
   for (const route of ['/example', '/openapi.json', '/.well-known/x402', '/.well-known/agent.json']) {
     app.use(route, discoveryCors);
@@ -107,6 +110,7 @@ export function createProductWorker({ operationId, name, path, description, pric
   <details open><summary>Example result</summary><pre>${escapeHTML(JSON.stringify(exampleResult, null, 2))}</pre></details>
   <p><a href="/example">View example JSON</a> · <a href="/openapi.json">API specification</a></p>
   <h2>Run a paid comparison</h2>
+  <p>Card checkout is available through <code>POST /v1/stripe-checkout</code> for CAD $${(stripePrice.amountCents / 100).toFixed(2)}. Send the same JSON request shown in the free example. After checkout, post that input and the returned session ID to <code>POST /v1/stripe-result</code> to retrieve the verified report.</p>
   ${verificationReceipt ? `<p>Lumière PayCheck verified paid delivery on Base. <a href="${escapeHTML(verificationReceipt)}">View the signed test receipt</a>.</p>` : ''}
   <p><a href="${checkoutUrl}">Pay with a browser wallet</a> · <a href="${buyerGuide}">Use the command-line buyer</a></p>
   <p>Use an x402 V2 client funded with USDC on Base. This AgentCash example uses curl and jq to download the sample request. Running the second command can charge ${escapeHTML(price)} USDC. To compare your own data, edit request.json before running it.</p>
@@ -141,6 +145,30 @@ Support: jeremy@jeremycarter.ca
   app.get('/example', c => c.json({ request: example, result: exampleResult }));
   app.get('/health', c => c.json({ status: 'ok' }));
   app.get('/payments', c => c.html(buildPaymentPage({ name, price }), 200, { 'Cache-Control': 'no-store' }));
+  app.post('/v1/stripe-checkout', async c => {
+    if (!c.env?.STRIPE_SECRET_KEY) return c.json({ error: 'Stripe is not configured.' }, 503, { 'Cache-Control': 'no-store' });
+    try {
+      const input = await c.req.json();
+      run(input);
+      const checkout = await createStripeCheckoutSession({ input, origin: new URL(c.req.url).origin,
+        secretKey: c.env.STRIPE_SECRET_KEY, productName: name });
+      return c.json(checkout, 200, { 'Cache-Control': 'no-store' });
+    } catch (error) {
+      return c.json({ error: error.message }, 400, { 'Cache-Control': 'no-store' });
+    }
+  });
+  app.post('/v1/stripe-result', async c => {
+    if (!c.env?.STRIPE_SECRET_KEY) return c.json({ error: 'Stripe is not configured.' }, 503, { 'Cache-Control': 'no-store' });
+    try {
+      const { input, session_id: sessionId } = await c.req.json();
+      const result = await retrieveStripePaidReport({ input, sessionId, secretKey: c.env.STRIPE_SECRET_KEY,
+        productName: name, run });
+      return c.json({ result }, 200, { 'Cache-Control': 'no-store' });
+    } catch (error) {
+      return c.json({ error: error.message }, 400, { 'Cache-Control': 'no-store' });
+    }
+  });
+  app.get('/stripe/return', c => c.html(`<!doctype html><meta charset="utf-8"><title>Payment complete</title><main><h1>Payment received</h1><p>Return to your API client and POST the original request plus the session_id from this URL to <code>/v1/stripe-result</code> to retrieve the report.</p></main>`, 200, { 'Cache-Control': 'no-store' }));
   app.get('/.well-known/agent.json', c => {
     c.header('Cache-Control', 'no-store');
     const recipient = c.env?.PAY_TO;
@@ -186,8 +214,10 @@ Support: jeremy@jeremycarter.ca
     }}, responses: { 200: { description: 'Reconciliation result', content: {
       'application/json': { schema: { $ref: '#/components/schemas/ComparisonResult' }, example: exampleResult },
     } }, 400: { description: 'Invalid input' },
-      402: { description: `Requires an x402 exact payment of ${price} USDC on Base` } } } } },
-  }));
+      402: { description: `Requires an x402 exact payment of ${price} USDC on Base` } } } },
+      '/v1/stripe-checkout': { post: { operationId: `${operationId}_stripe_checkout`, summary: `Create a CAD $${(stripePrice.amountCents / 100).toFixed(2)} Stripe Checkout session for this report input`, requestBody: { required: true, content: { 'application/json': { schema, example } } }, responses: { 200: { description: 'Stripe Checkout session' }, 503: { description: 'Stripe is not configured' } } } },
+      '/v1/stripe-result': { post: { operationId: `${operationId}_stripe_result`, summary: 'Retrieve the report after Stripe confirms payment for the same input', requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['input', 'session_id'], properties: { input: schema, session_id: { type: 'string' } } } } } }, responses: { 200: { description: 'Paid report' }, 400: { description: 'Payment is incomplete or does not match the report input' }, 503: { description: 'Stripe is not configured' } } } },
+  } }));
 
   app.get(path, c => {
     const headers = {
